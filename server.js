@@ -24,14 +24,22 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 
-// Serve the uploads directory publicly
-app.use("/uploads", express.static(UPLOADS_DIR));
+// Serve the uploads directory publicly with caching
+app.use(
+  "/uploads",
+  express.static(UPLOADS_DIR, {
+    maxAge: "1y", // Cache for 1 year (images rarely change)
+    immutable: true, // Tell browser the file will never change
+    etag: true, // Enable ETags for validation
+  })
+);
 
 // Connect MongoDB
 connectDB();
 
 // Routes
 app.use("/api/food-items", router);
+app.use("/api/settings", require("./routes/settingsRouter"));
 
 // Health check
 app.get("/", (_req, res) => res.send("✅ API is running"));

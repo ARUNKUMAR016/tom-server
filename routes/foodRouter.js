@@ -2,6 +2,7 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import multer from "multer";
+import sharp from "sharp";
 import path from "path";
 import fs from "fs";
 import Food from "../models/foodModel.js";
@@ -16,15 +17,8 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 
 /* ---------------------------------- multer -------------------------------- */
 const ACCEPTED_MIMES = ["image/png", "image/jpg", "image/jpeg", "image/webp"];
-const storage = multer.diskStorage({
-  destination: function (_req, _file, cb) {
-    cb(null, UPLOADS_DIR);
-  },
-  filename: function (_req, file, cb) {
-    const ext = path.extname(file.originalname || "").toLowerCase();
-    cb(null, `${Date.now()}${ext}`); // e.g. 1724939130123.png
-  },
-});
+// Use memory storage so we can process with sharp before saving
+const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
@@ -33,6 +27,21 @@ const upload = multer({
     else cb(new Error("Only PNG/JPG/JPEG/WEBP images are allowed"));
   },
 });
+
+/* ---------------------------- sharp image helper --------------------------- */
+async function processAndSaveImage(fileBuffer, originalName) {
+  const timestamp = Date.now();
+  const filename = `${timestamp}.webp`;
+  const outputPath = path.join(UPLOADS_DIR, filename);
+
+  await sharp(fileBuffer)
+    .resize(1200, 1200, { fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 85 })
+    .toFile(outputPath);
+
+  return `/uploads/${filename}`;
+}
+
 
 /* --------------------------------- helpers -------------------------------- */
 const CATEGORY_ENUM = ["main_course", "appetizer", "drink", "combo"];
@@ -158,7 +167,6 @@ router.post("/", upload.single("image"), async (req, res) => {
     } = req.body || {};
 
     if (!name?.trim()) {
-      if (req.file) safeUnlink(req.file.path);
       return res.status(400).json({ message: "Name is required" });
     }
     if (!req.file) {
@@ -167,12 +175,10 @@ router.post("/", upload.single("image"), async (req, res) => {
 
     const rateNum = toNum(rate);
     if (!Number.isFinite(rateNum) || rateNum <= 0) {
-      safeUnlink(req.file.path);
       return res.status(400).json({ message: "Rate must be a positive number" });
     }
 
     if (!description?.trim() || description.trim().length < 10) {
-      safeUnlink(req.file.path);
       return res
         .status(400)
         .json({ message: "Description must be at least 10 chars" });
@@ -182,7 +188,6 @@ router.post("/", upload.single("image"), async (req, res) => {
       ? String(category)
       : null;
     if (!categoryNorm) {
-      safeUnlink(req.file.path);
       return res.status(400).json({
         message: "Category must be one of main_course, appetizer, drink, combo",
       });
@@ -190,14 +195,15 @@ router.post("/", upload.single("image"), async (req, res) => {
 
     const spiceNum = Math.floor(Number(spiceLevel));
     if (!Number.isInteger(spiceNum) || spiceNum < 0 || spiceNum > 5) {
-      safeUnlink(req.file.path);
       return res
         .status(400)
         .json({ message: "Spice level must be an integer between 0 and 5" });
     }
 
     const ingArr = parseIngredients(ingredients);
-    const imageUrl = `/uploads/${req.file.filename}`;
+    
+    // Process image with sharp
+    const imageUrl = await processAndSaveImage(req.file.buffer, req.file.originalname);
 
     const created = await Food.create({
       name: name.trim(),
@@ -218,9 +224,6 @@ router.post("/", upload.single("image"), async (req, res) => {
     res.status(201).json(created);
   } catch (err) {
     console.error("Create food error:", err);
-    if (req.file && fs.existsSync(req.file.path)) {
-      safeUnlink(req.file.path);
-    }
     const message =
       err?.errors
         ? Object.values(err.errors)
@@ -278,7 +281,6 @@ async function updateFood(req, res) {
   try {
     const { id } = req.params;
     if (!mongoose.isValidObjectId(id)) {
-      if (req.file) safeUnlink(req.file.path);
       return res.status(400).json({ message: "Invalid item id" });
     }
 
@@ -316,7 +318,6 @@ async function updateFood(req, res) {
     }
     if (update.category !== undefined) {
       if (!CATEGORY_ENUM.includes(String(update.category))) {
-        if (req.file) safeUnlink(req.file.path);
         return res.status(400).json({
           message:
             "Category must be one of main_course, appetizer, drink, combo",
@@ -327,7 +328,6 @@ async function updateFood(req, res) {
     if (update.spiceLevel !== undefined) {
       const s = Math.floor(Number(update.spiceLevel));
       if (!Number.isInteger(s) || s < 0 || s > 5) {
-        if (req.file) safeUnlink(req.file.path);
         return res
           .status(400)
           .json({ message: "Spice level must be an integer between 0 and 5" });
@@ -342,17 +342,19 @@ async function updateFood(req, res) {
 
     // If a new image is uploaded, set new URL and delete old file
     if (req.file) {
-      const newUrl = `/uploads/${req.file.filename}`;
       const existing = await Food.findById(id).lean();
       if (!existing) {
-        safeUnlink(req.file.path);
         return res.status(404).json({ message: "Item not found" });
       }
 
+      // Delete old image if exists
       if (existing.imageUrl?.startsWith("/uploads/")) {
         const oldPath = relToAbs(existing.imageUrl);
         safeUnlink(oldPath);
       }
+      
+      // Process new image with sharp
+      const newUrl = await processAndSaveImage(req.file.buffer, req.file.originalname);
       update.imageUrl = newUrl;
     }
 
@@ -368,9 +370,6 @@ async function updateFood(req, res) {
     res.json(updated);
   } catch (err) {
     console.error("Update food error:", err);
-    if (req.file && fs.existsSync(req.file.path)) {
-      safeUnlink(req.file.path);
-    }
     res.status(400).json({ message: err?.message || "Failed to update item" });
   }
 }
