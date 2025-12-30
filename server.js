@@ -4,9 +4,19 @@ const cors = require("cors");
 const dotenv = require("dotenv");
 const fs = require("fs");
 const path = require("path");
+const compression = require("compression");
 
 const connectDB = require("./config/dbConnect");
-const { default: router } = require("./routes/foodRouter");
+
+// Import Routes
+// Handle ESM vs CJS for foodRouter (usually default export in ESM)
+const foodRouterImport = require("./routes/foodRouter");
+const foodRouter = foodRouterImport.default || foodRouterImport;
+
+const settingsRouter = require("./routes/settingsRouter");
+const reviewRouter = require("./routes/reviewRouter");
+const momentRouter = require("./routes/momentRouter");
+const offerRouter = require("./routes/offerRouter");
 
 dotenv.config();
 
@@ -21,6 +31,7 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 }
 
 // Middleware
+app.use(compression()); // ⚡ Compress all HTTP responses
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 
@@ -28,9 +39,9 @@ app.use(express.json());
 app.use(
   "/uploads",
   express.static(UPLOADS_DIR, {
-    maxAge: "1y", // Cache for 1 year (images rarely change)
-    immutable: true, // Tell browser the file will never change
-    etag: true, // Enable ETags for validation
+    maxAge: "1y",
+    immutable: true,
+    etag: true,
   })
 );
 
@@ -38,8 +49,15 @@ app.use(
 connectDB();
 
 // Routes
-app.use("/api/food-items", router);
-app.use("/api/settings", require("./routes/settingsRouter"));
+app.use("/api/food-items", foodRouter);
+app.use("/api/settings", settingsRouter);
+app.use("/api/reviews", reviewRouter);
+app.use("/api/moments", momentRouter);
+app.use("/api/offers", offerRouter);
+const dashboardRouter = require("./routes/dashboardRouter");
+app.use("/api/dashboard", dashboardRouter);
+const visitRouter = require("./routes/visitRouter");
+app.use("/api/visits", visitRouter);
 
 // Health check
 app.get("/", (_req, res) => res.send("✅ API is running"));

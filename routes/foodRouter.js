@@ -1,23 +1,24 @@
-// routes/foodRouter.js
 import { Router } from "express";
 import mongoose from "mongoose";
 import multer from "multer";
-import sharp from "sharp";
+import { v2 as cloudinary } from "cloudinary";
 import path from "path";
 import fs from "fs";
 import Food from "../models/foodModel.js";
+import dotenv from "dotenv";
+
+dotenv.config();
 
 const router = Router();
 
-/* -------------------------- uploads bootstrapping -------------------------- */
-const UPLOADS_DIR = path.join(process.cwd(), "uploads");
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+});
 
 /* ---------------------------------- multer -------------------------------- */
 const ACCEPTED_MIMES = ["image/png", "image/jpg", "image/jpeg", "image/webp"];
-// Use memory storage so we can process with sharp before saving
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
@@ -28,20 +29,26 @@ const upload = multer({
   },
 });
 
-/* ---------------------------- sharp image helper --------------------------- */
-async function processAndSaveImage(fileBuffer, originalName) {
-  const timestamp = Date.now();
-  const filename = `${timestamp}.webp`;
-  const outputPath = path.join(UPLOADS_DIR, filename);
-
-  await sharp(fileBuffer)
-    .resize(1200, 1200, { fit: "inside", withoutEnlargement: true })
-    .webp({ quality: 85 })
-    .toFile(outputPath);
-
-  return `/uploads/${filename}`;
+/* ---------------------------- Cloudinary Helper --------------------------- */
+async function uploadToCloudinary(fileBuffer) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: "taste_of_madurai/food_items",
+        resource_type: "image",
+        format: "webp",
+        transformation: [
+          { width: 1200, height: 1200, crop: "limit", quality: "auto" },
+        ],
+      },
+      (error, result) => {
+        if (error) return reject(error);
+        resolve(result.secure_url);
+      }
+    );
+    stream.end(fileBuffer);
+  });
 }
-
 
 /* --------------------------------- helpers -------------------------------- */
 const CATEGORY_ENUM = ["main_course", "appetizer", "drink", "combo"];
@@ -57,7 +64,10 @@ const safeUnlink = (absPath) => {
   } catch {}
 };
 const relToAbs = (maybeRootedPath) =>
-  path.join(process.cwd(), String(maybeRootedPath || "").replace(/^[\\/]+/, ""));
+  path.join(
+    process.cwd(),
+    String(maybeRootedPath || "").replace(/^[\\/]+/, "")
+  );
 
 const parseIngredients = (v) => {
   // Accept array, JSON string, or comma-separated
@@ -89,6 +99,7 @@ const parseIngredients = (v) => {
  *  - vegan: true|false
  *  - glutenFree: true|false
  *  - available: true|false
+ *  - chefRecommended: true|false
  *  - spiceMin: 0..5
  *  - spiceMax: 0..5
  *  - sort: "-createdAt", "rate", etc.
@@ -102,6 +113,7 @@ router.get("/", async (req, res) => {
       vegan,
       glutenFree,
       available,
+      chefRecommended,
       spiceMin,
       spiceMax,
       sort,
@@ -121,14 +133,18 @@ router.get("/", async (req, res) => {
     if (vegan !== undefined) filter.vegan = toBool(vegan);
     if (glutenFree !== undefined) filter.glutenFree = toBool(glutenFree);
     if (available !== undefined) filter.isAvailable = toBool(available);
+    if (chefRecommended !== undefined)
+      filter.isChefRecommended = toBool(chefRecommended);
 
     // spice range
     const min = Number.isFinite(+spiceMin) ? +spiceMin : undefined;
     const max = Number.isFinite(+spiceMax) ? +spiceMax : undefined;
     if (min !== undefined || max !== undefined) {
       filter.spiceLevel = {};
-      if (min !== undefined) filter.spiceLevel.$gte = Math.max(0, Math.floor(min));
-      if (max !== undefined) filter.spiceLevel.$lte = Math.min(5, Math.floor(max));
+      if (min !== undefined)
+        filter.spiceLevel.$gte = Math.max(0, Math.floor(min));
+      if (max !== undefined)
+        filter.spiceLevel.$lte = Math.min(5, Math.floor(max));
     }
 
     const sortSpec = sort ? String(sort).split(",").join(" ") : "-createdAt";
@@ -164,6 +180,7 @@ router.post("/", upload.single("image"), async (req, res) => {
       // NEW
       category = "main_course",
       spiceLevel = 0,
+      isChefRecommended = false,
     } = req.body || {};
 
     if (!name?.trim()) {
@@ -175,7 +192,9 @@ router.post("/", upload.single("image"), async (req, res) => {
 
     const rateNum = toNum(rate);
     if (!Number.isFinite(rateNum) || rateNum <= 0) {
-      return res.status(400).json({ message: "Rate must be a positive number" });
+      return res
+        .status(400)
+        .json({ message: "Rate must be a positive number" });
     }
 
     if (!description?.trim() || description.trim().length < 10) {
@@ -201,9 +220,9 @@ router.post("/", upload.single("image"), async (req, res) => {
     }
 
     const ingArr = parseIngredients(ingredients);
-    
-    // Process image with sharp
-    const imageUrl = await processAndSaveImage(req.file.buffer, req.file.originalname);
+
+    // Process image with Cloudinary
+    const imageUrl = await uploadToCloudinary(req.file.buffer);
 
     const created = await Food.create({
       name: name.trim(),
@@ -219,17 +238,17 @@ router.post("/", upload.single("image"), async (req, res) => {
       // NEW
       category: categoryNorm,
       spiceLevel: spiceNum,
+      isChefRecommended: toBool(isChefRecommended),
     });
 
     res.status(201).json(created);
   } catch (err) {
     console.error("Create food error:", err);
-    const message =
-      err?.errors
-        ? Object.values(err.errors)
-            .map((e) => e.message)
-            .join(", ")
-        : err?.message || "Failed to create item";
+    const message = err?.errors
+      ? Object.values(err.errors)
+          .map((e) => e.message)
+          .join(", ")
+      : err?.message || "Failed to create item";
     res.status(400).json({ message });
   }
 });
@@ -297,6 +316,7 @@ async function updateFood(req, res) {
       // NEW:
       "category",
       "spiceLevel",
+      "isChefRecommended",
     ];
     const update = {};
     for (const k of allowed) {
@@ -307,12 +327,13 @@ async function updateFood(req, res) {
     if (update.rate !== undefined) update.rate = toNum(update.rate);
     if (update.type !== undefined)
       update.type = update.type === "nonveg" ? "nonveg" : "veg";
-    if (update.vegan !== undefined)
-      update.vegan = toBool(update.vegan);
+    if (update.vegan !== undefined) update.vegan = toBool(update.vegan);
     if (update.glutenFree !== undefined)
       update.glutenFree = toBool(update.glutenFree);
     if (update.isAvailable !== undefined)
       update.isAvailable = toBool(update.isAvailable);
+    if (update.isChefRecommended !== undefined)
+      update.isChefRecommended = toBool(update.isChefRecommended);
     if (update.ingredients !== undefined) {
       update.ingredients = parseIngredients(update.ingredients);
     }
@@ -347,14 +368,8 @@ async function updateFood(req, res) {
         return res.status(404).json({ message: "Item not found" });
       }
 
-      // Delete old image if exists
-      if (existing.imageUrl?.startsWith("/uploads/")) {
-        const oldPath = relToAbs(existing.imageUrl);
-        safeUnlink(oldPath);
-      }
-      
-      // Process new image with sharp
-      const newUrl = await processAndSaveImage(req.file.buffer, req.file.originalname);
+      // Process new image with Cloudinary
+      const newUrl = await uploadToCloudinary(req.file.buffer);
       update.imageUrl = newUrl;
     }
 
