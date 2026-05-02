@@ -7,8 +7,9 @@ const settingsSchema = new mongoose.Schema(
     closedDays: { type: [String], default: [] }, // e.g. ["Monday"]
     specialClosedDates: { type: [Date], default: [] },
     isShopOpen: { type: Boolean, default: true }, // Manual override
+    heroImage: { type: String, default: "" },
   },
-  { timestamps: true }
+  { timestamps: true },
 );
 
 module.exports = mongoose.model("Settings", settingsSchema);

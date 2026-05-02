@@ -60,7 +60,18 @@ const visitRouter = require("./routes/visitRouter");
 app.use("/api/visits", visitRouter);
 
 // Health check
-app.get("/", (_req, res) => res.send("✅ API is running"));
+app.get("/", (_req, res) => {
+  const mongoose = require("mongoose");
+  const states = ["disconnected", "connected", "connecting", "disconnecting"];
+  const dbState = states[mongoose.connection.readyState] || "unknown";
+  res.json({
+    status: "ok",
+    message: "✅ API is running",
+    db: dbState,
+    uptime: Math.floor(process.uptime()) + "s",
+    ts: new Date().toISOString(),
+  });
+});
 
 app.listen(PORT, () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);

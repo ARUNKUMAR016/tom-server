@@ -150,6 +150,7 @@ router.get("/", async (req, res) => {
     const sortSpec = sort ? String(sort).split(",").join(" ") : "-createdAt";
 
     const items = await Food.find(filter).sort(sortSpec).lean();
+    res.set("Cache-Control", "public, max-age=60");
     res.json(items);
   } catch (err) {
     console.error("List food error:", err);
@@ -262,6 +263,7 @@ router.get("/:id", async (req, res) => {
     }
     const item = await Food.findById(id).lean();
     if (!item) return res.status(404).json({ message: "Item not found" });
+    res.set("Cache-Control", "public, max-age=300");
     res.json(item);
   } catch (err) {
     console.error("Get food by id error:", err);
